@@ -1281,7 +1281,12 @@ function onContactosResult(data) {
   var el = document.getElementById("contactos-content");
   if (!el) return;
 
-  if (!data.ok || !data.contactos || !data.contactos.length) {
+  if (!data.ok) {
+    el.innerHTML = '<div class="coming-soon">No pudimos cargar el directorio. Recarga la página o escríbenos a <a href="' + mailUrl() + '" target="_blank" style="color:var(--green)">' + APP_CONFIG.emailTalento + '</a></div>';
+    return;
+  }
+
+  if (!data.contactos || !data.contactos.length) {
     el.innerHTML = '<div class="coming-soon">El directorio estará disponible pronto. Escríbenos a <a href="' + mailUrl() + '" target="_blank" style="color:var(--green)">' + APP_CONFIG.emailTalento + '</a></div>';
     return;
   }
@@ -1724,10 +1729,14 @@ function iniciales(n) {
   return (p[0][0] + (p[1] ? p[1][0] : "")).toUpperCase();
 }
 
+var jsonpContador = 0;
+
 function jsonp(url, cb) {
-  var s = document.createElement("script");
-  var yaRespondio = false;
-  var cbOriginal = window[cb];
+  var entregado = false, fallo = false, intentos = 0;
+  var alTerminar = window[cb];
+  var esLogin    = cb === "onLoginResult";
+  var docPedido  = sesion.doc;
+  var nombre     = cb + "_" + (++jsonpContador);  // un nombre por consulta, para no mezclar respuestas
 
   var mensajeError =
     "No pudimos cargar tus datos. Asegúrate de estar con tu sesión de " +
@@ -1735,27 +1744,35 @@ function jsonp(url, cb) {
     "en este navegador. Si el problema persiste, intenta abrir el Hub desde " +
     "tu perfil de trabajo en Chrome.";
 
-  function fallar() {
-    if (yaRespondio) return;
-    yaRespondio = true;
-    window[cb] = cbOriginal;
-    cbOriginal({ ok: false, error: mensajeError });
-  }
+  // Si la persona ya cerró sesión o entró con otro documento, la respuesta no se usa
+  function vigente() { return esLogin || sesion.doc === docPedido; }
 
-  // Envolver el callback global para evitar respuestas duplicadas si llega tarde
-  window[cb] = function(data) {
-    if (yaRespondio) return;
-    yaRespondio = true;
-    window[cb] = cbOriginal;
-    cbOriginal(data);
+  window[nombre] = function(data) {
+    if (entregado || (fallo && esLogin)) return;
+    entregado = true;                // si llega tarde, reemplaza al mensaje de error
+    if (vigente()) alTerminar(data);
   };
 
-  s.onerror = fallar;
-  // Si a los 10s no hay respuesta, asumimos que falló (Apps Script devolvió HTML de login, etc.)
-  setTimeout(fallar, 10000);
+  function fallar() {
+    if (entregado || fallo) return;
+    fallo = true;
+    if (vigente()) alTerminar({ ok: false, error: mensajeError });
+  }
 
-  s.src = url + "&callback=" + cb;
-  document.body.appendChild(s);
+  // A veces Google deja una consulta atorada: a los 6 s se pide otra vez
+  // y se usa la primera que conteste. A los 16 s se muestra el error.
+  function pedir() {
+    if (entregado || fallo || intentos >= 2) return;
+    intentos++;
+    var s = document.createElement("script");
+    s.onerror = function() { if (intentos < 2) pedir(); else fallar(); };
+    s.src = url + "&callback=" + nombre + "&intento=" + intentos;  // distinta, o Chrome espera a la atorada
+    document.body.appendChild(s);
+  }
+
+  pedir();
+  setTimeout(pedir, 6000);
+  setTimeout(fallar, 16000);
 }
 
 // Iconos SVG reutilizables por nombre
